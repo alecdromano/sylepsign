@@ -2,6 +2,8 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Soup from 'gi://Soup?version=3.0';
 
+const SESSION_TIMEOUT_SECONDS = 30;
+
 export class AssetSync {
     constructor(poolManager, mdnsManager, intervalSeconds = 60) {
         this.pool = poolManager;
@@ -14,7 +16,7 @@ export class AssetSync {
 
     start() {
         if (this.timerId) return;
-        this.session = new Soup.Session();
+        this.session = new Soup.Session({ timeout: SESSION_TIMEOUT_SECONDS });
         this.syncCycle();
         this.timerId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, this.interval, () => {
             this.syncCycle();
@@ -31,6 +33,7 @@ export class AssetSync {
             this.session.abort();
             this.session = null;
         }
+        this.syncing = false;
     }
 
     syncCycle() {
@@ -46,6 +49,47 @@ export class AssetSync {
         });
     }
 
+    buildPeerUri(peer, path) {
+        if (!peer || !peer.ip || !peer.port) return null;
+        const rawIp = String(peer.ip).trim();
+        if (!rawIp) return null;
+        const host = rawIp.includes(':') && !rawIp.startsWith('[')
+            ? `[${rawIp}]`
+            : rawIp;
+        return `http://${host}:${peer.port}${path}`;
+    }
+
+    sendGet(uri, priority, onComplete) {
+        if (!uri || !this.session) {
+            onComplete(null, null);
+            return;
+        }
+
+        let msg = null;
+        try {
+            msg = Soup.Message.new('GET', uri);
+        } catch (_e) {
+            msg = null;
+        }
+        if (!msg) {
+            onComplete(null, null);
+            return;
+        }
+
+        try {
+            this.session.send_and_read_async(msg, priority, null, (s, res) => {
+                try {
+                    const bytes = s.send_and_read_finish(res);
+                    onComplete(msg, bytes);
+                } catch (_e) {
+                    onComplete(msg, null);
+                }
+            });
+        } catch (_e) {
+            onComplete(msg, null);
+        }
+    }
+
     queryPeersSequentially(peers, index) {
         if (index >= peers.length) {
             this.syncing = false;
@@ -53,13 +97,11 @@ export class AssetSync {
         }
 
         const peer = peers[index];
-        const uri = `http://${peer.ip}:${peer.port}/api/videos`;
-        const msg = Soup.Message.new('GET', uri);
+        const uri = this.buildPeerUri(peer, '/api/videos');
 
-        this.session.send_and_read_async(msg, GLib.PRIORITY_DEFAULT, null, (s, res) => {
+        this.sendGet(uri, GLib.PRIORITY_DEFAULT, (msg, bytes) => {
             try {
-                const bytes = s.send_and_read_finish(res);
-                if (msg.get_status() === 200 && bytes) {
+                if (msg && msg.get_status() === 200 && bytes) {
                     const text = new TextDecoder().decode(bytes.get_data());
                     const remoteVideos = JSON.parse(text);
                     this.reconcileMissingVideos(peer, remoteVideos, () => {
@@ -90,15 +132,13 @@ export class AssetSync {
     }
 
     downloadVideo(peer, filename, callback) {
-        const url = `http://${peer.ip}:${peer.port}/${encodeURIComponent(filename)}`;
+        const url = this.buildPeerUri(peer, `/${encodeURIComponent(filename)}`);
         const targetPath = GLib.build_filenamev([this.pool.cacheDir, filename]);
         const tempPath = `${targetPath}.tmp-${Date.now()}`;
 
-        const msg = Soup.Message.new('GET', url);
-        this.session.send_and_read_async(msg, GLib.PRIORITY_LOW, null, (s, res) => {
+        this.sendGet(url, GLib.PRIORITY_LOW, (msg, bytes) => {
             try {
-                const bytes = s.send_and_read_finish(res);
-                if (msg.get_status() === 200 && bytes) {
+                if (msg && msg.get_status() === 200 && bytes) {
                     const tmpFile = Gio.File.new_for_path(tempPath);
                     tmpFile.replace_contents(
                         bytes.get_data(),

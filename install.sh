@@ -172,7 +172,8 @@ uninstall() {
     pkill -9 -f "daemon/daemon.js" 2>/dev/null || true
     rm -f "${SYSTEMD_DIR}/sylepsign.service" "${DBUS_POLICY_DIR}/org.sylepsign.conf" \
           "${SCHEMA_DIR}/org.gnome.shell.extensions.sylepsign.gschema.xml" \
-          /etc/dconf/db/gdm.d/10-sylepsign /etc/dconf/db/local.d/10-sylepsign \
+          /etc/dconf/db/gdm.d/10-sylepsign /etc/dconf/db/gdm.d/locks/10-sylepsign \
+          /etc/dconf/db/local.d/10-sylepsign \
           "${POLKIT_DIR}/org.sylepsign.policy" "${BIN_DIR}/sylepsign-daemon" "${BIN_DIR}/sylepsign"
     rm -rf "${SHARE_DIR}" "${EXT_INSTALL_DIR}" /etc/signage "${POOL_DIR}" "${CACHE_DIR}"
     dconf update 2>/dev/null || true

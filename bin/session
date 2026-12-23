@@ -3,6 +3,7 @@ set -euo pipefail
 
 UUID="sylepsign@alecromano.com"
 GDM_CONF_DIR="/etc/dconf/db/gdm.d"
+GDM_LOCKS_DIR="${GDM_CONF_DIR}/locks"
 LOCAL_CONF_DIR="/etc/dconf/db/local.d"
 PROFILE_DIR="/etc/dconf/profile"
 SHARE_DIR="/usr/local/share/sylepsign"
@@ -31,7 +32,7 @@ stop_players() {
 }
 
 ensure_dconf_profiles() {
-    mkdir -p "${GDM_CONF_DIR}" "${LOCAL_CONF_DIR}" "${PROFILE_DIR}"
+    mkdir -p "${GDM_CONF_DIR}" "${GDM_LOCKS_DIR}" "${LOCAL_CONF_DIR}" "${PROFILE_DIR}"
     for prof in gdm Debian-gdm; do
         local pfile="${PROFILE_DIR}/${prof}"
         [ ! -f "${pfile}" ] && printf "user-db:user\nsystem-db:gdm\nfile-db:/var/lib/gdm3/greeter-dconf-defaults\n" > "${pfile}"
@@ -42,21 +43,55 @@ ensure_dconf_profiles() {
     grep -q "^system-db:local" "${uprofile}" 2>/dev/null || echo "system-db:local" >> "${uprofile}"
 }
 
+clean_gdm_user_dconf() {
+    local db
+    for db in /var/lib/gdm3/.config/dconf/user /var/lib/gdm3/seat*/config/dconf/user; do
+        [ -f "${db}" ] && rm -f "${db}" || true
+    done
+}
+
+write_gdm_dconf_locks() {
+    local state="${1:-enable}"
+    local lock_file="${GDM_LOCKS_DIR}/10-sylepsign"
+    if [ "${state}" = "enable" ]; then
+        cat << 'EOF' > "${lock_file}"
+/org/gnome/shell/disable-user-extensions
+/org/gnome/shell/enabled-extensions
+/org/gnome/shell/extensions/sylepsign/enabled
+/org/gnome/shell/extensions/sylepsign/enable-gdm-signage
+/org/gnome/desktop/session/idle-delay
+EOF
+    else
+        rm -f "${lock_file}"
+    fi
+}
+
 manage_dconf() {
     local state="${1:-enable}"
     local ext_list="$([ "${state}" = "enable" ] && echo "['${UUID}']" || echo "@as []")"
     local bool_val="$([ "${state}" = "enable" ] && echo "true" || echo "false")"
     ensure_dconf_profiles
-    printf "[org/gnome/shell]\nenabled-extensions=%s\n\n[org/gnome/shell/extensions/sylepsign]\nenable-gdm-signage=%s\nenabled=%s\n" \
-        "${ext_list}" "${bool_val}" "${bool_val}" > "${GDM_CONF_DIR}/10-sylepsign"
-    local custom_logo=""
-    if [ -d "${SHARE_DIR}/branding" ]; then
-        custom_logo="$(find "${SHARE_DIR}/branding" -type f | head -n 1 || true)"
-    fi
-    if [ "${state}" = "enable" ] && [ -n "${custom_logo}" ] && [ -f "${custom_logo}" ]; then
-        printf "greeter-logo-path='%s'\n\n[org/gnome/login-screen]\nlogo='%s'\n" \
-            "${custom_logo}" "${custom_logo}" >> "${GDM_CONF_DIR}/10-sylepsign"
-    fi
+    {
+        printf "[org/gnome/shell]\n"
+        printf "disable-user-extensions=false\n"
+        printf "enabled-extensions=%s\n\n" "${ext_list}"
+        printf "[org/gnome/shell/extensions/sylepsign]\n"
+        printf "enable-gdm-signage=%s\n" "${bool_val}"
+        printf "enabled=%s\n" "${bool_val}"
+        if [ "${state}" = "enable" ]; then
+            local custom_logo=""
+            if [ -d "${SHARE_DIR}/branding" ]; then
+                custom_logo="$(find "${SHARE_DIR}/branding" -type f | head -n 1 || true)"
+            fi
+            if [ -n "${custom_logo}" ] && [ -f "${custom_logo}" ]; then
+                printf "greeter-logo-path='%s'\n\n[org/gnome/login-screen]\nlogo='%s'\n" \
+                    "${custom_logo}" "${custom_logo}"
+            fi
+            printf "\n[org/gnome/desktop/session]\nidle-delay=uint32 0\n"
+        fi
+    } > "${GDM_CONF_DIR}/10-sylepsign"
+    write_gdm_dconf_locks "${state}"
+    [ "${state}" = "enable" ] && clean_gdm_user_dconf
     rm -f "${LOCAL_CONF_DIR}/10-sylepsign"
     command -v dconf >/dev/null 2>&1 && dconf update || true
 }
